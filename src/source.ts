@@ -279,6 +279,12 @@ export class BlobSource extends Source {
 const URL_SOURCE_MIN_LOAD_AMOUNT = 0.5 * 2 ** 20; // 0.5 MiB
 const DEFAULT_RETRY_DELAY
 	= ((previousAttempts, error, src) => {
+		if (error instanceof Error && (error.name === 'AbortError' || error.message.toLowerCase().includes('abort'))) {
+			return null;
+		} else if (typeof error === 'string' && error.toLowerCase().includes('abort')) {
+			return null;
+		}
+
 		// Check if this could be a CORS error. If so, we cannot recover from it and
 		// should not attempt to retry.
 		// CORS errors are intentionally not opaque, so we need to rely on heuristics.
@@ -510,6 +516,10 @@ export class UrlSource extends Source {
 
 			if (!abortController) {
 				abortController = new AbortController();
+			}
+			worker.abortController = abortController;
+
+			if (!response) {
 				response = await retriedFetch(
 					this._options.fetchFn ?? fetch,
 					this._url,
@@ -625,6 +635,11 @@ export class UrlSource extends Source {
 				+ ' Content-Length header.',
 			);
 		}
+	}
+
+	/** @internal */
+	cancelAllPending(): void {
+		this._orchestrator.cancelAllPending();
 	}
 
 	/** @internal */
@@ -1050,6 +1065,7 @@ export class ReadableStreamSource extends Source {
 		}
 
 		const { promise, resolve, reject } = promiseWithResolvers<ReadResult | null>();
+		promise.catch(() => {}); // Prevent unhandled promise rejection if aborted early
 
 		this._pendingSlices.push({
 			start,
@@ -1259,6 +1275,7 @@ type ReadWorker = {
 	aborted: boolean;
 	pendingSlices: PendingSlice[];
 	age: number;
+	abortController?: AbortController;
 };
 
 /**
@@ -1389,6 +1406,7 @@ class ReadOrchestrator {
 
 		// We need to read more data, so now we're in async land
 		const { promise, resolve, reject } = promiseWithResolvers<Uint8Array>();
+		promise.catch(() => {}); // Prevent unhandled promise rejection if aborted early
 
 		const innerHoles: typeof outerHoles = [];
 		for (const outerHole of outerHoles) {
@@ -1520,7 +1538,11 @@ class ReadOrchestrator {
 					worker.pendingSlices.forEach(x => x.reject(error)); // Make sure to propagate any errors
 					worker.pendingSlices.length = 0;
 				} else {
-					throw error; // So it doesn't get swallowed
+					if (worker.aborted && error instanceof Error && error.name === 'AbortError') {
+						// Ignored, worker was intentionally aborted
+					} else {
+						throw error; // So it doesn't get swallowed
+					}
 				}
 			});
 	}
@@ -1693,6 +1715,20 @@ class ReadOrchestrator {
 			this.cache.splice(oldestIndex, 1);
 			this.currentCacheSize -= oldestEntry.bytes.length;
 		}
+	}
+
+	cancelAllPending(): void {
+		for (const worker of this.workers) {
+			worker.aborted = true;
+			worker.abortController?.abort();
+			const error = new Error("Aborted");
+			error.name = "AbortError";
+			for (const slice of worker.pendingSlices) {
+				slice.reject(error);
+			}
+			worker.pendingSlices.length = 0;
+		}
+		this.workers.length = 0; // CRITICAL FIX: remove dying workers from the pool so new requests spawn fresh workers
 	}
 
 	dispose() {

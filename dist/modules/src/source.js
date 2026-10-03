@@ -197,6 +197,12 @@ export class BlobSource extends Source {
 }
 const URL_SOURCE_MIN_LOAD_AMOUNT = 0.5 * 2 ** 20; // 0.5 MiB
 const DEFAULT_RETRY_DELAY = ((previousAttempts, error, src) => {
+    if (error instanceof Error && (error.name === 'AbortError' || error.message.toLowerCase().includes('abort'))) {
+        return null;
+    }
+    else if (typeof error === 'string' && error.toLowerCase().includes('abort')) {
+        return null;
+    }
     // Check if this could be a CORS error. If so, we cannot recover from it and
     // should not attempt to retry.
     // CORS errors are intentionally not opaque, so we need to rely on heuristics.
@@ -339,6 +345,9 @@ export class UrlSource extends Source {
             let response = existing?.response;
             if (!abortController) {
                 abortController = new AbortController();
+            }
+            worker.abortController = abortController;
+            if (!response) {
                 response = await retriedFetch(this._options.fetchFn ?? fetch, this._url, mergeRequestInit(this._options.requestInit ?? {}, {
                     headers: {
                         Range: `bytes=${worker.currentPos}-`,
@@ -426,6 +435,10 @@ export class UrlSource extends Source {
             throw new Error('Partial HTTP response (status 206) must surface either Content-Range or'
                 + ' Content-Length header.');
         }
+    }
+    /** @internal */
+    cancelAllPending() {
+        this._orchestrator.cancelAllPending();
     }
     /** @internal */
     _dispose() {
@@ -704,6 +717,7 @@ export class ReadableStreamSource extends Source {
             this._throwDueToCacheMiss();
         }
         const { promise, resolve, reject } = promiseWithResolvers();
+        promise.catch(() => { }); // Prevent unhandled promise rejection if aborted early
         this._pendingSlices.push({
             start,
             end,
@@ -935,6 +949,7 @@ class ReadOrchestrator {
         }
         // We need to read more data, so now we're in async land
         const { promise, resolve, reject } = promiseWithResolvers();
+        promise.catch(() => { }); // Prevent unhandled promise rejection if aborted early
         const innerHoles = [];
         for (const outerHole of outerHoles) {
             const cappedStart = Math.max(innerStart, outerHole.start);
@@ -1043,7 +1058,12 @@ class ReadOrchestrator {
                 worker.pendingSlices.length = 0;
             }
             else {
-                throw error; // So it doesn't get swallowed
+                if (worker.aborted && error instanceof Error && error.name === 'AbortError') {
+                    // Ignored, worker was intentionally aborted
+                }
+                else {
+                    throw error; // So it doesn't get swallowed
+                }
             }
         });
     }
@@ -1181,6 +1201,19 @@ class ReadOrchestrator {
             this.cache.splice(oldestIndex, 1);
             this.currentCacheSize -= oldestEntry.bytes.length;
         }
+    }
+    cancelAllPending() {
+        for (const worker of this.workers) {
+            worker.aborted = true;
+            worker.abortController?.abort();
+            const error = new Error("Aborted");
+            error.name = "AbortError";
+            for (const slice of worker.pendingSlices) {
+                slice.reject(error);
+            }
+            worker.pendingSlices.length = 0;
+        }
+        this.workers.length = 0; // CRITICAL FIX: remove dying workers from the pool so new requests spawn fresh workers
     }
     dispose() {
         for (const worker of this.workers) {

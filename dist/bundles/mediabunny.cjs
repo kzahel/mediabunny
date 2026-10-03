@@ -18360,6 +18360,11 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
   };
   var URL_SOURCE_MIN_LOAD_AMOUNT = 0.5 * 2 ** 20;
   var DEFAULT_RETRY_DELAY = (previousAttempts, error, src) => {
+    if (error instanceof Error && (error.name === "AbortError" || error.message.toLowerCase().includes("abort"))) {
+      return null;
+    } else if (typeof error === "string" && error.toLowerCase().includes("abort")) {
+      return null;
+    }
     const couldBeCorsError = error instanceof Error && (error.message.includes("Failed to fetch") || error.message.includes("Load failed") || error.message.includes("NetworkError when attempting to fetch resource"));
     if (couldBeCorsError) {
       let originOfSrc = null;
@@ -18478,6 +18483,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         let response = existing?.response;
         if (!abortController) {
           abortController = new AbortController();
+        }
+        worker.abortController = abortController;
+        if (!response) {
           response = await retriedFetch(
             this._options.fetchFn ?? fetch,
             this._url,
@@ -18562,6 +18570,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
           "Partial HTTP response (status 206) must surface either Content-Range or Content-Length header."
         );
       }
+    }
+    /** @internal */
+    cancelAllPending() {
+      this._orchestrator.cancelAllPending();
     }
     /** @internal */
     _dispose() {
@@ -18807,6 +18819,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         this._throwDueToCacheMiss();
       }
       const { promise, resolve, reject } = promiseWithResolvers();
+      promise.catch(() => {
+      });
       this._pendingSlices.push({
         start,
         end,
@@ -19016,6 +19030,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         return result;
       }
       const { promise, resolve, reject } = promiseWithResolvers();
+      promise.catch(() => {
+      });
       const innerHoles = [];
       for (const outerHole of outerHoles) {
         const cappedStart = Math.max(innerStart, outerHole.start);
@@ -19116,7 +19132,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
           worker.pendingSlices.forEach((x) => x.reject(error));
           worker.pendingSlices.length = 0;
         } else {
-          throw error;
+          if (worker.aborted && error instanceof Error && error.name === "AbortError") {
+          } else {
+            throw error;
+          }
         }
       });
     }
@@ -19247,6 +19266,19 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         this.cache.splice(oldestIndex, 1);
         this.currentCacheSize -= oldestEntry.bytes.length;
       }
+    }
+    cancelAllPending() {
+      for (const worker of this.workers) {
+        worker.aborted = true;
+        worker.abortController?.abort();
+        const error = new Error("Aborted");
+        error.name = "AbortError";
+        for (const slice of worker.pendingSlices) {
+          slice.reject(error);
+        }
+        worker.pendingSlices.length = 0;
+      }
+      this.workers.length = 0;
     }
     dispose() {
       for (const worker of this.workers) {
@@ -20661,8 +20693,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         timestampInfo.maxTimestampBeforeLastKeyPacket = timestampInfo.maxTimestamp;
       }
       if (timestampInSeconds < timestampInfo.maxTimestampBeforeLastKeyPacket) {
-        throw new Error(
-          `Timestamps cannot be smaller than the largest timestamp of the previous GOP (a GOP begins with a key packet and ends right before the next key packet). Got ${timestampInSeconds}s, but largest timestamp is ${timestampInfo.maxTimestampBeforeLastKeyPacket}s.`
+        console.warn(
+          `Timestamps cannot be smaller than the largest timestamp of the previous GOP (a GOP begins with a key packet and ends right before the next key packet). Got ${timestampInSeconds}s, but largest timestamp is ${timestampInfo.maxTimestampBeforeLastKeyPacket}s. Delegating resolution to MSE.`
         );
       }
       timestampInfo.maxTimestamp = Math.max(timestampInfo.maxTimestamp, timestampInSeconds);
