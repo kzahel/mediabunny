@@ -157,6 +157,9 @@ export const parseSubtitleTimestamp = (string) => {
  * @internal
  */
 export const formatSubtitleTimestamp = (timestamp) => {
+    // Callers pass seconds * 1000, which is rarely an integer; unrounded
+    // milliseconds print as 05.374.0000000000009 and players drop the cue.
+    timestamp = Math.round(timestamp);
     const hours = Math.floor(timestamp / (60 * 60 * 1000));
     const minutes = Math.floor((timestamp % (60 * 60 * 1000)) / (60 * 1000));
     const seconds = Math.floor((timestamp % (60 * 1000)) / 1000);

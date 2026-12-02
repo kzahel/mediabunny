@@ -16,6 +16,7 @@ import {
 	formatAssTimestamp,
 	splitAssIntoCues,
 	formatCuesToAss,
+	formatCuesToWebVTT,
 	SubtitleCue,
 } from '../../src/subtitles.js';
 
@@ -108,6 +109,15 @@ describe('SRT Formatting', () => {
 
 		const srt = formatCuesToSrt(cues);
 		expect(srt).toContain('Line 1\nLine 2');
+	});
+});
+
+describe('WebVTT Formatting', () => {
+	it('should round timestamps to whole milliseconds', () => {
+		// 5.375 + 2.624 is 7.999000000000001 in floating point
+		const vtt = formatCuesToWebVTT([{ timestamp: 5.375, duration: 2.624, text: 'Hi' }]);
+
+		expect(vtt).toContain('00:00:05.375 --> 00:00:07.999\n');
 	});
 });
 

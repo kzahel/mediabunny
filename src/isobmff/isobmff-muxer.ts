@@ -723,7 +723,7 @@ export class IsobmffMuxer extends Muxer {
 
 				const box = vttc(
 					cue.text,
-					containsTimestamp ? sampleStart : null,
+					containsTimestamp ? sampleStart * 1000 : null, // formatSubtitleTimestamp takes ms
 					cue.identifier ?? null,
 					cue.settings ?? null,
 					sourceId ?? null,
